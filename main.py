@@ -1,27 +1,24 @@
 from datetime import datetime
-from typing import Literal
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 app = FastAPI(title="API Fila de Atendimento")
 
-clientes = []
+fila = []
+atendidos = []
 
 
 class NovoCliente(BaseModel):
-    nome: str = Field(min_length=1, max_length=20)
-    tipo: Literal["N", "P"]
+    nome: str
+    tipo: str
 
 
-def fila_atual():
-    fila = [c for c in clientes if not c["atendido"]]
-    return sorted(fila, key=lambda c: c["posicao"])
-
-
-def atualizar_posicoes(fila):
-    for i, cliente in enumerate(fila, start=1):
-        cliente["posicao"] = i
+def atualizar_posicoes():
+    posicao = 1
+    for cliente in fila:
+        cliente["posicao"] = posicao
+        posicao += 1
 
 
 def mostrar(cliente):
@@ -34,62 +31,70 @@ def mostrar(cliente):
 
 
 @app.get("/fila")
-def listar_fila():
-    return [mostrar(c) for c in fila_atual()]
+async def listar_fila():
+    resposta = []
+    for cliente in fila:
+        resposta.append(mostrar(cliente))
+    return resposta
 
 
 @app.get("/fila/{id}")
-def buscar_cliente(id: int):
-    for cliente in fila_atual():
-        if cliente["posicao"] == id:
-            return mostrar(cliente)
-    raise HTTPException(status_code=404, detail=f"Não existe ninguém na posição {id} da fila")
+async def buscar_cliente(id: int):
+    if id < 1 or id > len(fila):
+        raise HTTPException(status_code=404, detail=f"Não existe ninguém na posição {id} da fila")
+    return mostrar(fila[id - 1])
 
 
 @app.post("/fila", status_code=201)
-def entrar_na_fila(novo: NovoCliente):
+async def entrar_na_fila(novo: NovoCliente):
+    nome = novo.nome.strip()
+    if nome == "" or len(nome) > 20:
+        raise HTTPException(status_code=422, detail="O nome é obrigatório e pode ter no máximo 20 caracteres")
+    if novo.tipo != "N" and novo.tipo != "P":
+        raise HTTPException(status_code=422, detail="O tipo de atendimento deve ser N ou P")
+
     cliente = {
         "posicao": 0,
-        "nome": novo.nome,
+        "nome": nome,
         "tipo": novo.tipo,
         "data_chegada": datetime.now(),
         "atendido": False,
     }
-    fila = fila_atual()
 
     if novo.tipo == "P":
-        indice = len([c for c in fila if c["tipo"] == "P"])
+        quantidade_p = 0
+        for c in fila:
+            if c["tipo"] == "P":
+                quantidade_p += 1
+        fila.insert(quantidade_p, cliente)
     else:
-        indice = len(fila)
+        fila.append(cliente)
 
-    fila.insert(indice, cliente)
-    clientes.append(cliente)
-    atualizar_posicoes(fila)
-
-    return {**mostrar(cliente), "atendido": cliente["atendido"]}
+    atualizar_posicoes()
+    return cliente
 
 
 @app.put("/fila")
-def chamar_proximo():
-    fila = fila_atual()
-    if not fila:
+async def chamar_proximo():
+    if len(fila) == 0:
         return {"mensagem": "Não há ninguém na fila"}
 
-    chamado = fila[0]
+    chamado = fila.pop(0)
+    chamado["posicao"] = 0
+    chamado["atendido"] = True
+    atendidos.append(chamado)
+
     for cliente in fila:
         cliente["posicao"] -= 1
-    chamado["atendido"] = True
 
-    return {"mensagem": f"{chamado['nome']} foi chamado para o atendimento"}
+    return {"mensagem": f"Chamando {chamado['nome']} para o atendimento"}
 
 
 @app.delete("/fila/{id}")
-def remover_cliente(id: int):
-    fila = fila_atual()
-    for cliente in fila:
-        if cliente["posicao"] == id:
-            fila.remove(cliente)
-            clientes.remove(cliente)
-            atualizar_posicoes(fila)
-            return {"mensagem": f"{cliente['nome']} foi removido da fila"}
-    raise HTTPException(status_code=404, detail=f"Não existe ninguém na posição {id} da fila")
+async def remover_cliente(id: int):
+    if id < 1 or id > len(fila):
+        raise HTTPException(status_code=404, detail=f"Não existe ninguém na posição {id} da fila")
+
+    removido = fila.pop(id - 1)
+    atualizar_posicoes()
+    return {"mensagem": f"Cliente {removido['nome']} removido da fila"}
